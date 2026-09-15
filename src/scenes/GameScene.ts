@@ -85,6 +85,7 @@ import type { EruptionSeed, VignetteHandle } from '../view/megafx'
 import { blazeField, burnAway, fireRing } from '../view/firekit'
 import type { BlazeHandle, Heat } from '../view/firekit'
 import { quality } from '../view/quality'
+import { setCalm } from '../core/framepace'
 import { vibratePattern } from '../view/haptics'
 import {
   css,
@@ -347,6 +348,8 @@ export class GameScene extends Phaser.Scene {
   private board!: Board
   private sprites = new Map<number, Phaser.GameObjects.Sprite>()
   private pieceLayer!: Phaser.GameObjects.Container
+  /** The ADD halos (armed + goal), one child at the bottom of `pieceLayer` — see buildPieceLayer. */
+  private haloLayer!: Phaser.GameObjects.Container
   private emitters!: Record<SymbolType, Phaser.GameObjects.Particles.ParticleEmitter>
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
   /** Looping additive halo behind each on-board special sprite (the "armed/loaded" tell). */
@@ -397,6 +400,11 @@ export class GameScene extends Phaser.Scene {
     if (next === this._state) return
     this.stateSince = Date.now()
     this._state = next
+    // Frame pacing (core/framepace): `idle` is the ONE state in which nothing on the board is in
+    // flight, so it is the only state that may let the loop drop to its calm rate. Reported from the
+    // transition for the same reason the snapshot is — every path that hands input back goes through
+    // here, and none of them has to remember to.
+    setCalm(next === 'idle')
     // ⚠️ The board becoming playable is THE snapshot point, and hanging it off the transition rather
     // than off the half-dozen places that perform it is deliberate: resolveLoop, its own catch, the
     // deal-in, the intro handoff, the continue offer and the Plinko/jackpot claims all hand input
@@ -1063,6 +1071,7 @@ export class GameScene extends Phaser.Scene {
       enterFloor(null)
       setFloorOverlay(null)
       sfx.refreshTheme()
+      setCalm(false) // the next scene is never a settled board until it says so
     })
     // The per-level allowances the reset block just zeroed, put back — see restoreLevelCounters.
     this.restoreLevelCounters()
@@ -2717,8 +2726,15 @@ export class GameScene extends Phaser.Scene {
           .image(p.x, p.y, 'tile')
           .setDisplaySize(tileSize, tileSize)
           .setTint((r + c) % 2 === 0 ? TILE_A : TILE_B)
-        // §detail: a soft ADD-blend glossy crown sheen per cushion — the catch-light the tint-locked
-        // tile can't bake in. All 64 batch to one extra draw call (same texture); zero per-frame cost.
+      }
+    }
+    // §detail: a soft ADD-blend glossy crown sheen per cushion — the catch-light the tint-locked
+    // tile can't bake in. Its OWN loop, after every tile: a blend-mode change flushes the sprite
+    // batch, so tile/gloss/tile/gloss in one loop was 128 draw calls a frame, not the two this
+    // always claimed to be (measured 2026-09-15). Same pixels — no gloss overlaps another cell's tile.
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const p = this.cellToXY({ row: r, col: c })
         this.add
           .image(p.x, p.y, 'tilegloss')
           .setDisplaySize(tileSize, tileSize)
@@ -3815,6 +3831,14 @@ export class GameScene extends Phaser.Scene {
 
     this.pieceLayer = this.add.container(0, 0)
     this.pieceLayer.setMask(maskShape.createGeometryMask())
+    // Every armed / goal halo lives in this one child, at the bottom of the piece layer, rather than
+    // being interleaved halo/piece/halo/piece in creation order. The halos are ADD and the pieces are
+    // NORMAL, and each blend change flushes the batch — interleaved, a board with 30 goal pieces
+    // cost ~60 draw calls a frame for what is two textures. Below the pieces is also where the
+    // comment on every halo always said it was; now it is true for a halo minted after its
+    // neighbours too (before, a late halo drew OVER the pieces created earlier).
+    this.haloLayer = this.add.container(0, 0)
+    this.pieceLayer.add(this.haloLayer)
 
     this.ring = this.add.sprite(0, 0, 'ring').setVisible(false)
     this.ring.setDisplaySize(CELL * 1.02, CELL * 1.02)
@@ -3971,7 +3995,7 @@ export class GameScene extends Phaser.Scene {
         .setBlendMode(Phaser.BlendModes.ADD)
         .setDisplaySize(PIECE_SIZE * 1.25, PIECE_SIZE * 1.25)
         .setAlpha(this.reducedMotion ? 0.16 : 0.22)
-      this.pieceLayer.add(glow)
+      this.haloLayer.add(glow)
       this.armedGlows.set(piece.id, glow)
     }
     // Goal-piece "collect me" tell: a soft cream halo on NORMAL pieces whose symbol is still a
@@ -3991,7 +4015,7 @@ export class GameScene extends Phaser.Scene {
         .setDisplaySize(PIECE_SIZE * 1.4, PIECE_SIZE * 1.4)
         .setAlpha(this.reducedMotion ? 0.14 : 0.18)
       halo.setData('sym', piece.symbol)
-      this.pieceLayer.add(halo)
+      this.haloLayer.add(halo)
       this.goalGlows.set(piece.id, halo)
     }
     this.pieceLayer.add(sprite)

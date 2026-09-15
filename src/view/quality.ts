@@ -190,10 +190,15 @@ export const quality = new QualityGovernor()
  * reset the idle timer on any pointer/keyboard/wheel/touch input. Seeds the initial
  * tier from device hints. Returns a disposer that unhooks everything.
  */
-export function installQualityGovernor(game: Phaser.Game): () => void {
+export function installQualityGovernor(game: Phaser.Game, opts: { paused?: () => boolean } = {}): () => void {
   quality.seed()
 
-  const onStep = (_time: number, delta: number): void => quality.tick(delta)
+  // `paused` — true while core/framepace holds the loop at its calm rate. A paced step is ~33ms by
+  // design, not because the device is slow; sampling it would demote the tier on every quiet board.
+  const onStep = (_time: number, delta: number): void => {
+    if (opts.paused?.()) return
+    quality.tick(delta)
+  }
   game.events.on(Phaser.Core.Events.POST_STEP, onStep)
 
   const onActivity = (): void => quality.noteActivity()

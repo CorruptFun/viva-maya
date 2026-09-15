@@ -20,7 +20,8 @@ import { HomeScene } from './scenes/HomeScene'
 import { LevelSelectScene } from './scenes/LevelSelectScene'
 import { SlotScene } from './scenes/SlotScene'
 import { StoreScene } from './scenes/StoreScene'
-import { installQualityGovernor } from './view/quality'
+import { installQualityGovernor, quality } from './view/quality'
+import { PACE_BASE_FPS, installFramePace, isPaced } from './core/framepace'
 import { applyPageChrome, getTheme } from './view/theme'
 import { attachStage, prepareStage } from './view3d/stage'
 
@@ -306,6 +307,10 @@ function startGame(): void {
     backgroundColor: '#fff9ec',
     disableContextMenu: true,
     render: { antialias: true },
+    // Limited-step mode ONLY (the number is above any display) — it is what lets core/framepace
+    // halve the step rate on a settled, untouched board. Never lower this to "cap 120Hz phones":
+    // Phaser's limiter is a plain accumulator and a 60 cap runs 45fps on a 90Hz display.
+    fps: { limit: PACE_BASE_FPS },
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -340,7 +345,11 @@ function startGame(): void {
 
   // Adaptive quality governor (E2): ticks every frame off the game loop and samples frame time to
   // auto-adjust a quality tier. Ticking pauses automatically while the loop is asleep (below).
-  installQualityGovernor(game)
+  installQualityGovernor(game, { paused: isPaced })
+
+  // Frame pacing: a settled board nobody is touching steps at 30fps (core/framepace). Installed
+  // after the governor so `quality.idle()` for this frame is already up to date when it is read.
+  installFramePace(game, () => quality.idle())
 
   // Anti-drain: fully stop the game loop while the app is backgrounded — the biggest
   // battery win. `sleep()` halts requestAnimationFrame, so NOTHING renders, tweens,
