@@ -170,6 +170,17 @@ const RING_OVERLAP = 1.7
 const RING_PETALS_MIN = 10
 const RING_PETALS_MAX = 34
 
+/**
+ * How many rings may be in flight at once, and how long a ring counts as in flight. A ring is the
+ * single most expensive thing on the board (~37 additive sprites and ~110 tweens), and nothing else
+ * bounded how many one wave could light: two bombs and a jackpot chip in one wave was three of them
+ * in the same frame. The third and later are dropped — never thinned, because a thinner ring is a
+ * scalloped ring (see RING_OVERLAP). Consecutive waves are ~600ms apart, so each wave gets its own.
+ */
+const RING_MAX_LIVE = 2
+const RING_LIVE_MS = 600
+const ringStarts: number[] = []
+
 export interface FireRingOpts {
   /** Final ring radius in world px (default 150). Flame length scales off it unless overridden. */
   radius?: number
@@ -218,6 +229,10 @@ export interface FireRingOpts {
 export function fireRing(scene: Phaser.Scene, x: number, y: number, opts: FireRingOpts = {}): void {
   if (reduced() || quality.tier() === 'low') return
   if (!scene.textures.exists('flametongue')) return
+  const now = scene.time.now
+  while (ringStarts.length > 0 && now - ringStarts[0] > RING_LIVE_MS) ringStarts.shift()
+  if (ringStarts.length >= RING_MAX_LIVE) return
+  ringStarts.push(now)
   const soft = reduceFlashing()
   const heat = opts.heat ?? 2
   const depth = opts.depth ?? FIRE_DEPTH

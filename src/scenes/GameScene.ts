@@ -204,6 +204,10 @@ interface MedallionSlot {
 
 /** §R3 hard cap on concurrent score medallions — the 5th mint recycles the oldest in flight. */
 const MEDALLION_CAP = 4
+/** Gloss pops (the per-cleared-cell ADD flash) a single wave may lay, on the HIGH tier. */
+const GLOSS_PER_WAVE = 10
+/** The score readout re-rasterises at most this often while it rolls (~30Hz) — see addScore. */
+const SCORE_TEXT_STEP_MS = 32
 
 const PIECE_SCALE = PIECE_SIZE / TEX_SIZE
 const DRAG_THRESHOLD = CELL * 0.3
@@ -2302,7 +2306,7 @@ export class GameScene extends Phaser.Scene {
     // governor-gated: the LOW tier flies the bare symbol exactly as before. ≤3 flyers/wave (caller),
     // so at most 3 emitters live at once; each stops, un-follows and self-destroys on arrival.
     const T = getTheme()
-    const dress = quality.count(1) > 0
+    const dress = quality.dress()
     sources.forEach((at, i) => {
       const from = this.cellToXY(at)
       const flyer = this.add.image(from.x, from.y, o.symbol).setDepth(32).setScale(startScale)
@@ -5102,6 +5106,13 @@ export class GameScene extends Phaser.Scene {
       // Log it and recover to a playable idle (the board model stays the source of truth) so the round
       // can continue instead of dead-locking.
       this.log('resolveLoop ERROR', err)
+      // §X1/§X2 — the settle that would have put the frame and the board fire out never came, so
+      // do it here: without this a throw mid-chain left 16 vignette + 24 blaze sprites on 40
+      // repeating tweens burning for the kit's 6.5s backstop, over a board handed back to the player.
+      this.goldRush?.extinguish()
+      this.goldRush = null
+      this.boardBlaze?.extinguish()
+      this.boardBlaze = null
       // Cast: TS narrows `state` to the try's assignments and can't see finishWin/finishLose set 'ended'
       // via a method call — but a throw inside those (after the level ended) must not resurrect the board.
       if ((this.state as GameState) !== 'ended') {
@@ -5283,6 +5294,10 @@ export class GameScene extends Phaser.Scene {
     // can never over-spawn); the jackpot's colour-matched victims pop the BIG bright variant.
     const jackpotEvt = wave.events.find((e): e is Extract<BlastEvent, { type: 'jackpot' }> => e.type === 'jackpot')
     let glintBudget = hasEvents && !this.reducedMotion ? quality.count(14) : 0
+    // The gloss pop is the one per-cell extra that had no ceiling: a 20-piece clear laid 20 extra
+    // ADD sprites and 20 tweens on top of everything else. Budgeted per wave like the glint, spent
+    // at schedule time, and a dressing layer (HIGH tier only — see quality.dress).
+    let glossBudget = !this.reducedMotion && quality.dress() ? GLOSS_PER_WAVE : 0
     for (const { piece, at } of pops) {
       const sprite = this.sprites.get(piece.id)
       if (!sprite) continue
@@ -5307,14 +5322,16 @@ export class GameScene extends Phaser.Scene {
       // a few EXTRA fragments/sparks as the chain deepens (capped at +3 waves, `quality.count`-thinned
       // per device) — a deep cascade visibly showers harder without a huge jackpot clear ever clattering.
       const heatBoost = Math.min(cascade - 1, 3)
+      const gloss = glossBudget > 0
+      if (gloss) glossBudget--
       this.time.delayedCall(delay, () => {
         if (tink) sfx.clearTink(cascade, this.colPan(at.col))
         if (sparkle) this.payoffGlint(pos.x, pos.y, jackpotHit) // §R3 special-payoff star-sparkle
         this.emitters[piece.symbol]?.explode(6 + quality.count(heatBoost * 3), pos.x, pos.y)
         this.sparkEmitter.explode(4 + quality.count(heatBoost * 2), pos.x, pos.y)
         // Subtle gloss pop — the emptied tile catches light on the clear. Reuses bgglow (ADD,
-        // below the emitters), governor-gated for alpha/count, skipped under reduced-motion.
-        if (!this.reducedMotion && quality.count(1) > 0) {
+        // below the emitters); budgeted per wave above, skipped under reduced-motion.
+        if (gloss) {
           const glow = this.add
             .image(pos.x, pos.y, 'bgglow')
             .setTint(0xffedc2)
@@ -5749,7 +5766,7 @@ export class GameScene extends Phaser.Scene {
    * (a swell, not a flash); the whole beat is governor-gated.
    */
   private cometArrival(x: number, y: number): void {
-    if (quality.count(1) === 0) return
+    if (!quality.dress()) return
     const T = getTheme()
     const soft = this.reduceFlashing
     const bloom = this.add
@@ -5821,7 +5838,7 @@ export class GameScene extends Phaser.Scene {
    * `quality.count()`-gated so it drops to nothing on the low tier. Self-destroying.
    */
   private floorDust(x: number, y: number, dropCells: number): void {
-    if (this.reducedMotion || quality.count(1) === 0) return
+    if (this.reducedMotion || !quality.dress()) return
     const amp = Phaser.Math.Clamp(dropCells / ROWS, 0.2, 1)
     const T = getTheme()
     const fy = y + CELL * 0.3 // sit the puff at the piece's base, not its centre
@@ -5921,7 +5938,7 @@ export class GameScene extends Phaser.Scene {
    * Reduced motion / weakest governor tier → none.
    */
   private secondaryMotion(epicenter: Coord, clearedIds: Set<number>, force = 1, downBias = 0): void {
-    if (this.reducedMotion || quality.count(1) === 0) return
+    if (this.reducedMotion || !quality.dress()) return
     const ep = this.cellToXY(epicenter)
     const CAP = 10
     const RADIUS = 2.4 * CELL
@@ -6064,7 +6081,7 @@ export class GameScene extends Phaser.Scene {
       // §R3: the travelling clear reads as LIGHT — a white-hot star glint riding the fireball head
       // + one reused additive streak stretching from the epicenter back to the head (repositioned
       // in onUpdate; nothing is spawned per frame). Reduced motion keeps the plain missile.
-      const dress = !this.reducedMotion && quality.count(1) > 0
+      const dress = !this.reducedMotion && quality.dress()
       const head = dress
         ? this.add
             .image(at.x, at.y, 'glint')
@@ -8319,7 +8336,8 @@ export class GameScene extends Phaser.Scene {
     card.add(livesHud.container)
     const refresh = (): void => livesHud.update(refreshLives())
     refresh()
-    this.time.addEvent({ delay: 1000, loop: true, callback: refresh })
+    const refreshTimer = this.time.addEvent({ delay: 1000, loop: true, callback: refresh })
+    card.once(Phaser.GameObjects.Events.DESTROY, () => refreshTimer.remove())
 
     // §G10 — the loss that just spent the last heart used to leave RETRY as a gold PRIMARY button
     // that walked straight into the lives wall: the app's strongest "do this next" style, promising
@@ -8999,14 +9017,29 @@ export class GameScene extends Phaser.Scene {
     this.score += gain
     this.scoreTween?.stop()
     const counter = { v: this.shownScore }
+    // Every `setText` re-rasterises the Text's canvas and re-uploads it as a texture, and this roll
+    // restarts on every wave of a cascade — so it used to be one texture upload per frame for the
+    // whole chain. Now at most one per SCORE_TEXT_STEP_MS, with the final value always written.
+    let lastWrite = -Infinity
+    const show = (v: number): void => {
+      this.shownScore = v
+      this.scoreText.setText(v.toLocaleString())
+    }
     this.scoreTween = this.tweens.add({
       targets: counter,
       v: this.score,
       duration: 380,
       ease: 'Cubic.easeOut',
       onUpdate: () => {
-        this.shownScore = Math.round(counter.v)
-        this.scoreText.setText(this.shownScore.toLocaleString())
+        const v = Math.round(counter.v)
+        if (v === this.shownScore) return
+        const now = this.time.now
+        if (v !== this.score && now - lastWrite < SCORE_TEXT_STEP_MS) return
+        lastWrite = now
+        show(v)
+      },
+      onComplete: () => {
+        if (this.shownScore !== this.score) show(this.score)
       },
     })
     // W3: crossing a round milestone (10k/25k/50k…) gets its OWN gold pop — richer than the per-gain
