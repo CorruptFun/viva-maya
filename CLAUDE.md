@@ -539,6 +539,27 @@ Live: <https://corruptfun.github.io/viva-maya/>
   authorises (or a worker that installs but never takes control reload-loops the
   app with no way out) and die with the tab (or the next launch can't update). A
   blocked-storage or unusable-clock read falls back to the toast, never guesses.
+- **The board's draw ORDER is batched on purpose, and the frame rate is paced, not capped.**
+  Measured 2026-09-15 (headless WebGL, counts exact): the resting board was 662 game objects and
+  157 draw calls a frame — 210 of its blend-mode changes came from laying tile/gloss/tile/gloss and
+  halo/piece/halo/piece, and each change flushes the sprite batch. Tiles now lay in one loop and
+  glosses in a second; every armed/goal halo lives in `haloLayer`, one child at the BOTTOM of
+  `pieceLayer`. The 64 faces draw from the `faces` atlas (`textures.ts buildFaceAtlas` /
+  `pieceFace`): on iOS/Android Phaser's Mobile pipeline binds ONE texture per batch (`forceZero`), so
+  six symbols shuffled across 64 cells is ~50 draw calls of pieces at rest. Frame names are the
+  standalone keys, so a sprite's `frame.name` names the face where `texture.key` used to. Result: 31
+  draw calls a frame at rest. ⚠️ A new per-piece decoration goes in `haloLayer` (ADD) or after the
+  sprite (NORMAL), never interleaved; and a new board face belongs in the atlas.
+  `core/framepace.ts` steps the loop at 30fps while GameScene's state is `idle` AND the player has
+  not touched the screen for the governor's idle window — the two seconds of every move a player
+  spends reading the board. ⚠️ It is deliberately **not** `fps: { limit: 60 }`: Phaser's limiter is a
+  plain accumulator, and a 60 cap runs 45fps on a 90Hz display. The config's `limit` sits above any
+  display purely to select the limited-step mode, and only GameScene reports calm (Plinko, spins,
+  cards and ceremonies all run longer than the idle window and would look worse at 30). The governor
+  pauses its sampling while paced, or a 33ms step would demote the tier on every quiet board.
+  `quality.dress()` (HIGH only) is the gate for the per-cell/per-wave fill-rate layers — `count(1)`
+  is 1 on MED too, which is why MED used to shed nothing that mattered — and `fireRing` drops a third
+  concurrent ring rather than thinning one (a thinner ring scallops).
 - **`this.sprites` is keyed by piece id and `createSprite` OVERWRITES — so a piece
   drawn twice is a permanent ghost, and the board hides it.** Two sprites for one
   id means the first is stranded: still parented to `pieceLayer`, still drawn, and

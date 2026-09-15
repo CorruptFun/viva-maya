@@ -20,9 +20,14 @@
  * while the loop is asleep (backgrounded) — no resume spike counts against quality.
  * This phase only WIRES and TICKS the governor; consumption lands in later phases.
  */
-import Phaser from 'phaser'
+import type Phaser from 'phaser'
 
 export type QualityTier = 'high' | 'med' | 'low'
+
+// Phaser is a TYPE-only import here so the governor (and its tests) load Phaser-free, like
+// core/apploop: these two are `Phaser.Core.Events.POST_STEP` and `Phaser.CANVAS`.
+const POST_STEP = 'poststep'
+const CANVAS_RENDERER = 1
 
 /** Immutable read-out of the governor's current state. */
 export interface QualitySnapshot {
@@ -52,16 +57,41 @@ const DEMOTE_MS = 20
 const PROMOTE_MS = 17.2
 /** Sustained bad time before stepping down — quick to protect the framerate. */
 const DEMOTE_SUSTAIN = 1200
-/** Sustained good time before stepping up — slow, so we don't ping-pong. */
-const PROMOTE_SUSTAIN = 4000
+/**
+ * Sustained good time before stepping up — slow, so we don't ping-pong. 8s, not the original 4:
+ * effects read the tier when they are SPAWNED, and a cascade is over in ~4s, so a demotion that
+ * promoted itself away after 4 quiet seconds never reached the next blast — the device that just
+ * dropped frames met the following cascade back on HIGH, every time.
+ */
+const PROMOTE_SUSTAIN = 8000
 /** Quiet window after any tier change before the next is allowed. */
 const COOLDOWN = 1500
 /** No-input time before `idle()` flips true. */
 const IDLE_MS = 6000
-/** Frames longer than this are treated as hitches/resumes and ignored entirely. */
+/**
+ * Frames longer than this are clamped to it for the average (one frame must never move the EMA by
+ * itself), and frames longer than HITCH_MAX_DELTA are ignored entirely as resumes / tab switches.
+ * The band between the two is where a big cascade actually lives (100–250ms frames on a struggling
+ * phone), and until 2026-09-15 it was thrown away too — the governor discarded exactly the frames
+ * that hurt and could only ever see a mild slowdown.
+ */
 const MAX_SANE_DELTA = 100
+const HITCH_MAX_DELTA = 250
 
-class QualityGovernor {
+/** Device hints `seed()` reads; each is read from the browser when not supplied (tests supply them). */
+export interface QualityHints {
+  saveData?: boolean
+  reducedTransparency?: boolean
+  /** `navigator.deviceMemory` in GB (Chromium only; undefined elsewhere). */
+  deviceMemory?: number
+  /** The game fell back to the Canvas renderer. */
+  canvas?: boolean
+}
+
+/** Seeds at or below this much RAM start on MED — the low-end Android band. */
+const LOW_MEMORY_GB = 2
+
+export class QualityGovernor {
   private _tier: QualityTier = 'high'
   private ema = 1000 / 60 // seed at a healthy 60fps
   private badMs = 0
@@ -88,6 +118,17 @@ class QualityGovernor {
     return Math.max(0, Math.round(base * this.scale()))
   }
 
+  /**
+   * May a DRESSING layer spawn — the optional per-cell / per-wave fill-rate extras (gloss pops,
+   * floor dust, the secondary motion, the fly-collect tails, the reel head)? HIGH only. These used
+   * to gate on `count(1) > 0`, which is 1 on MED too (round(0.66)), so the MED tier shed none of the
+   * things that cost the most and was a ~34% trim of particle counts — LOW was the only real step
+   * down, and it sat four seconds of sustained trouble away. Numeric budgets still use `count()`.
+   */
+  dress(): boolean {
+    return this._tier === 'high'
+  }
+
   /** Smoothed frames-per-second (for a dev HUD / diagnostics). */
   fps(): number {
     return this.ema > 0 ? Math.round(1000 / this.ema) : 0
@@ -110,31 +151,30 @@ class QualityGovernor {
    * only Save-Data or a reduced-transparency preference pull the initial tier down.
    * Idempotent — only the first call takes effect.
    */
-  seed(): void {
+  seed(hints: QualityHints = {}): void {
     if (this.seeded) return
     this.seeded = true
-    try {
-      const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection
-      if (conn?.saveData) {
-        this._tier = 'low'
-        return
-      }
-      if (
-        typeof matchMedia === 'function' &&
-        matchMedia('(prefers-reduced-transparency: reduce)').matches
-      ) {
-        this._tier = 'med'
-      }
-    } catch {
-      // no navigator / matchMedia — keep the HIGH default
+    const h = { ...readDeviceHints(), ...hints }
+    if (h.saveData) {
+      this._tier = 'low'
+      return
+    }
+    // MED is the honest start for hardware that has already told us it is small (≤2GB of RAM is the
+    // low-end Android band) or for a device that could not give us WebGL at all — on the Canvas
+    // renderer every additive layer is a full compositing pass. The governor still promotes it back
+    // to HIGH if the frames say so.
+    if (h.reducedTransparency || h.canvas || (h.deviceMemory !== undefined && h.deviceMemory <= LOW_MEMORY_GB)) {
+      this._tier = 'med'
     }
   }
 
   /** Advance the governor by one frame. `deltaMs` is the frame time in ms. */
-  tick(deltaMs: number): void {
-    // Ignore non-positive deltas and hitches / background-resume spikes so a single
-    // long frame never demotes quality.
-    if (!(deltaMs > 0) || deltaMs > MAX_SANE_DELTA) return
+  tick(rawDeltaMs: number): void {
+    // Ignore non-positive deltas and background-resume spikes; clamp the rest so a single long
+    // frame never demotes quality on its own, but a RUN of them (a cascade the device cannot keep
+    // up with) still counts for what it is.
+    if (!(rawDeltaMs > 0) || rawDeltaMs > HITCH_MAX_DELTA) return
+    const deltaMs = Math.min(rawDeltaMs, MAX_SANE_DELTA)
 
     this.ema += (deltaMs - this.ema) * EMA_ALPHA
 
@@ -182,6 +222,22 @@ class QualityGovernor {
   }
 }
 
+/** What the browser volunteers about the device; every read is guarded, absent means unknown. */
+function readDeviceHints(): QualityHints {
+  const out: QualityHints = {}
+  try {
+    const nav = navigator as unknown as { connection?: { saveData?: boolean }; deviceMemory?: number }
+    if (nav.connection?.saveData) out.saveData = true
+    if (typeof nav.deviceMemory === 'number') out.deviceMemory = nav.deviceMemory
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-transparency: reduce)').matches) {
+      out.reducedTransparency = true
+    }
+  } catch {
+    // no navigator / matchMedia — nothing known
+  }
+  return out
+}
+
 /** The process-wide governor singleton. Read from anywhere; ticked from `main.ts`. */
 export const quality = new QualityGovernor()
 
@@ -191,7 +247,7 @@ export const quality = new QualityGovernor()
  * tier from device hints. Returns a disposer that unhooks everything.
  */
 export function installQualityGovernor(game: Phaser.Game, opts: { paused?: () => boolean } = {}): () => void {
-  quality.seed()
+  quality.seed({ canvas: game.renderer?.type === CANVAS_RENDERER })
 
   // `paused` — true while core/framepace holds the loop at its calm rate. A paced step is ~33ms by
   // design, not because the device is slow; sampling it would demote the tier on every quiet board.
@@ -199,7 +255,7 @@ export function installQualityGovernor(game: Phaser.Game, opts: { paused?: () =>
     if (opts.paused?.()) return
     quality.tick(delta)
   }
-  game.events.on(Phaser.Core.Events.POST_STEP, onStep)
+  game.events.on(POST_STEP, onStep)
 
   const onActivity = (): void => quality.noteActivity()
   const activityEvents = ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'touchstart']
@@ -209,7 +265,7 @@ export function installQualityGovernor(game: Phaser.Game, opts: { paused?: () =>
   }
 
   return (): void => {
-    game.events.off(Phaser.Core.Events.POST_STEP, onStep)
+    game.events.off(POST_STEP, onStep)
     if (typeof window !== 'undefined') {
       for (const name of activityEvents) window.removeEventListener(name, onActivity, listenerOpts)
     }
