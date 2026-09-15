@@ -1284,4 +1284,65 @@ export function warmPieceTextures(scene: Phaser.Scene): void {
   if (!scene.textures.exists('shockwave')) makeShockwave(scene)
   if (!scene.textures.exists('medallion')) makeMedallion(scene)
   if (!scene.textures.exists('glint')) makeGlint(scene)
+  buildFaceAtlas(scene)
+}
+
+/**
+ * THE FACE ATLAS — every board face the warm-up baked, copied into ONE texture as frames.
+ *
+ * Each face is its own DynamicTexture (a framebuffer each), and that is fine for the slot reels and
+ * the store, which show a handful. The BOARD shows 64 of them at once, in board order, and on iOS and
+ * Android Phaser's auto-selected Mobile pipeline binds a single texture per batch: every change of
+ * texture along the draw order ends the batch and issues a draw call. Six symbols shuffled across
+ * 64 cells is ~50 draw calls a frame for the pieces alone, at rest, forever. From one atlas they are
+ * one. The desktop Multi pipeline binds up to 16 at a time and never showed the cost — which is why
+ * it went unmeasured (2026-09-15).
+ *
+ * The standalone textures stay exactly as they were, so nothing outside `pieceFace` changes: the
+ * atlas is a copy (a GPU blit each, at boot), and `pieceFace` falls back to the standalone key for
+ * anything the atlas does not carry — a blocker's skin, or every face when there is no atlas
+ * (Canvas renderer, where no batching exists to win). Frame names ARE the standalone keys, so a
+ * sprite's `frame.name` identifies the face where `texture.key` used to (`eruptPieces`,
+ * `specialBirth` and the sweep already carry key + frame).
+ *
+ * Verified on both renderers before shipping: a frame added at its plain (x, y) samples the same
+ * pixels as the standalone texture — Phaser flips a render-texture source at draw time, per source,
+ * so no per-frame flip is owed. (The "flip y for WebGL" mapping that looked necessary on paper
+ * draws the wrong row.)
+ */
+export const FACE_ATLAS = 'faces'
+
+/** Copy every warmed face into `FACE_ATLAS`. Idempotent; returns whether the atlas exists after. */
+export function buildFaceAtlas(scene: Phaser.Scene): boolean {
+  if (scene.textures.exists(FACE_ATLAS)) return true
+  if (scene.renderer.type !== Phaser.WEBGL) return false
+  const keys: string[] = [...SYMBOLS, 'jackpot']
+  for (const symbol of SYMBOLS) for (const kind of ['wildReelRow', 'wildReelCol', 'diceBomb'] as const) keys.push(`${symbol}|${kind}`)
+  const faces = keys.filter(k => scene.textures.exists(k))
+  if (faces.length === 0) return false
+  const cols = 5
+  const rows = Math.ceil(faces.length / cols)
+  const w = cols * TEX_SIZE
+  const h = rows * TEX_SIZE
+  const max = (scene.renderer as Phaser.Renderer.WebGL.WebGLRenderer).getMaxTextureSize()
+  if (w > max || h > max) return false
+  const atlas = scene.textures.addDynamicTexture(FACE_ATLAS, w, h)
+  if (!atlas) return false
+  faces.forEach((key, i) => {
+    const x = (i % cols) * TEX_SIZE
+    const y = Math.floor(i / cols) * TEX_SIZE
+    atlas.draw(key, x, y)
+    atlas.add(key, 0, x, y, TEX_SIZE, TEX_SIZE)
+  })
+  return true
+}
+
+/**
+ * The texture + frame a BOARD sprite should wear for `piece`: the atlas frame when the atlas carries
+ * it, else the standalone texture. Spread straight into `add.sprite(x, y, ...pieceFace(scene, piece))`.
+ */
+export function pieceFace(scene: Phaser.Scene, piece: Piece): [key: string, frame?: string] {
+  const key = ensurePieceTexture(scene, piece)
+  if (scene.textures.exists(FACE_ATLAS) && scene.textures.get(FACE_ATLAS).has(key)) return [FACE_ATLAS, key]
+  return [key]
 }

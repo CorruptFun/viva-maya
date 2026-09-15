@@ -128,7 +128,7 @@ import {
   startRun,
   type LightningRun,
 } from '../core/lightning'
-import { SYMBOL_TINT, TEX_SIZE, ensurePieceTexture } from '../view/textures'
+import { SYMBOL_TINT, TEX_SIZE, ensurePieceTexture, pieceFace } from '../view/textures'
 import {
   FONT,
   GHOST_PILL,
@@ -3984,7 +3984,7 @@ export class GameScene extends Phaser.Scene {
     }
     const pos = this.cellToXY(at)
     const y = pos.y - dropCells * CELL
-    const sprite = this.add.sprite(pos.x, y, ensurePieceTexture(this, piece))
+    const sprite = this.add.sprite(pos.x, y, ...pieceFace(this, piece))
     sprite.setDisplaySize(PIECE_SIZE, PIECE_SIZE)
     // Specials read as "armed" on the board via a soft additive halo that trails them (synced in
     // update). Added BEFORE the sprite so it sits behind it; keyed by id so it never stacks.
@@ -5295,7 +5295,7 @@ export class GameScene extends Phaser.Scene {
       // exactly these out past the screen edges. From wave 3 up, so the finale stars the symbols
       // that made the chain big, not the opening match.
       if (cascade >= 3 && piece.kind !== 'blocker' && this.eruptionSeeds.length < 12) {
-        this.eruptionSeeds.push({ x: pos.x, y: pos.y, key: sprite.texture.key })
+        this.eruptionSeeds.push({ x: pos.x, y: pos.y, key: sprite.texture.key, frame: sprite.frame.name })
       }
       const tink = tinks < 10
       if (tink) tinks++

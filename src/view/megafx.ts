@@ -546,6 +546,8 @@ export interface EruptionSeed {
   x: number
   y: number
   key: string
+  /** The frame within `key` — board faces come from the face atlas (textures.ts `FACE_ATLAS`). */
+  frame?: string
   tint?: number
 }
 
@@ -632,7 +634,7 @@ export function eruptPieces(scene: Phaser.Scene, seeds: EruptionSeed[], opts: Er
       .setBlendMode(Phaser.BlendModes.ADD)
       .setDisplaySize(size * 2.1, size * 2.1)
       .setAlpha(soft ? 0.28 : 0.52)
-    const ghost = scene.add.image(0, 0, seed.key).setDisplaySize(size, size)
+    const ghost = scene.add.image(0, 0, seed.key, seed.frame).setDisplaySize(size, size)
     if (seed.tint !== undefined) ghost.setTint(seed.tint)
     const root = scene.add.container(seed.x, seed.y, [glow, ghost]).setDepth(depth)
     const scaleTo = Phaser.Math.FloatBetween(5, 7)
